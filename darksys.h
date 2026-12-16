@@ -109,20 +109,17 @@ typedef struct
 // Do not call darksys_remove() or darksys_clear() from IT: this forward traversal snapshots count
 // and assumes that the dense records are not removed while it is running. darksys_add() may append
 // records, but records added during the traversal are not visited by that traversal.
-#define _DARKSYS_FOREACH_RUN(SYSTEM, CODE)    \
-    do                                        \
-    {                                         \
-        darksys_t *_system = (SYSTEM);        \
-        darksys_data_t _pool = _system->pool; \
-        uint16_t _count = _system->count;     \
-        uint16_t _params = _system->params;   \
-                                              \
-        while (_count--)                      \
-        {                                     \
-            CODE;                             \
-            _pool += _params;                 \
-        }                                     \
-    } while (0)
+#define _DARKSYS_FOREACH_RUN(SYSTEM, CODE) \
+    darksys_t *_system = (SYSTEM);         \
+    darksys_data_t _pool = _system->pool;  \
+    uint16_t _count = _system->count;      \
+    uint16_t _params = _system->params;    \
+                                           \
+    while (_count--)                       \
+    {                                      \
+        CODE;                              \
+        _pool += _params;                  \
+    }
 
 /* ============================================================================
  * PUBLIC API
@@ -146,14 +143,11 @@ typedef struct
         .free_head = DARKSYS_INVALID_HANDLE,                                     \
     }
 
-#define DARKSYS_FREE(FREE, SYSTEM)     \
-    do                                 \
-    {                                  \
-        darksys_t *_system = (SYSTEM); \
-        (FREE)(_system->pool);         \
-        (FREE)(_system->lookup);       \
-        (FREE)(_system->handles);      \
-    } while (0)
+#define DARKSYS_FREE(FREE, SYSTEM) \
+    darksys_t *_system = (SYSTEM); \
+    (FREE)(_system->pool);         \
+    (FREE)(_system->lookup);       \
+    (FREE)(_system->handles);
 
 // Declares a statically-sized storage struct (no malloc) named NAME, with CAPACITY records of PARAMS
 // fields each. Use DARKSYS_BIND(NAME) to get a `darksys_t` view over it.
@@ -199,15 +193,15 @@ typedef struct
 //
 // Returns DARKSYS_INVALID_HANDLE (and writes nothing) if the argument count doesn't match `params`,
 // or if the pool is full. Supports between one and five fields.
-#define DARKSYS_ADD(SYSTEM, ...)                                                                                \
-    ({                                                                                                          \
-        darksys_t *_s = (SYSTEM);                                                                               \
-        darksys_handle_t _handle = DARKSYS_INVALID_HANDLE;                                                      \
-                                                                                                                \
-        if (_DARKSYS_NARGS(__VA_ARGS__) == _s->params && (_handle = darksys_add(_s)) != DARKSYS_INVALID_HANDLE) \
-            _DARKSYS_WRITE_N(_DARKSYS_NARGS(__VA_ARGS__), _s, __VA_ARGS__);                                     \
-        _handle;                                                                                                \
-    })
+#define DARKSYS_ADD(SYSTEM, ...) ({                                                                                   \
+    darksys_t *_system = (SYSTEM);                                                                                    \
+    darksys_handle_t _handle = DARKSYS_INVALID_HANDLE;                                                                \
+                                                                                                                      \
+    if (_DARKSYS_NARGS(__VA_ARGS__) == _system->params && (_handle = darksys_add(_system)) != DARKSYS_INVALID_HANDLE) \
+        _DARKSYS_WRITE_N(_DARKSYS_NARGS(__VA_ARGS__), _system, __VA_ARGS__);                                          \
+                                                                                                                      \
+    _handle;                                                                                                          \
+})
 
 // Iterates active records in pool order (not handle order), binding one local per field:
 //     DARKSYS_FOREACH(&pool, Sprite *sprite, int16_t *x, int16_t *y, {
@@ -225,16 +219,21 @@ typedef struct
 
 static inline darksys_handle_t darksys_add(darksys_t *s)
 {
+    uint16_t capacity = s->capacity;
+
     // `s->count >= s->capacity` is the real "pool full" check. The second half of the OR is
     // unreachable in practice -- if free_head is INVALID, no handle has ever been freed, so
     // count == next always holds and count < capacity (already checked) implies next < capacity
     // too -- but it costs nothing to keep as a defensive check.
-    if (s->count >= s->capacity || (s->free_head == DARKSYS_INVALID_HANDLE && s->next >= s->capacity))
+    if (s->count >= capacity)
         return DARKSYS_INVALID_HANDLE;
 
     darksys_handle_t handle = s->free_head;
 
-    if (s->free_head != DARKSYS_INVALID_HANDLE)
+    if (handle == DARKSYS_INVALID_HANDLE && s->next >= capacity)
+        return DARKSYS_INVALID_HANDLE;
+
+    if (handle != DARKSYS_INVALID_HANDLE)
         // Reuse a handle freed by a previous remove(). While a handle is not in use, lookup[handle]
         // doubles as the free list's "next" pointer.
         s->free_head = s->lookup[handle];
