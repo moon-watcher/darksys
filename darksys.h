@@ -82,14 +82,16 @@ typedef struct
 #define _DARKSYS_WRITE_N_I(N, SYSTEM, ...) _DARKSYS_WRITE_##N(SYSTEM, __VA_ARGS__)
 
 // Writes the fields of the record just placed at slot (count - 1).
-// (count - 1) * params is computed inline rather than stashed in a named uint16_t first. This keeps
-// the intended integer-promotion behavior visible at the point of use; changing the temporary's type
-// later could silently change the generated arithmetic on the target.
-#define _DARKSYS_WRITE_1(SYSTEM, A) ((SYSTEM)->pool[((SYSTEM)->count - 1) * (SYSTEM)->params] = (A))
-#define _DARKSYS_WRITE_2(SYSTEM, A, B) (_DARKSYS_WRITE_1(SYSTEM, A), (SYSTEM)->pool[((SYSTEM)->count - 1) * (SYSTEM)->params + 1] = (B))
-#define _DARKSYS_WRITE_3(SYSTEM, A, B, C) (_DARKSYS_WRITE_2(SYSTEM, A, B), (SYSTEM)->pool[((SYSTEM)->count - 1) * (SYSTEM)->params + 2] = (C))
-#define _DARKSYS_WRITE_4(SYSTEM, A, B, C, D) (_DARKSYS_WRITE_3(SYSTEM, A, B, C), (SYSTEM)->pool[((SYSTEM)->count - 1) * (SYSTEM)->params + 3] = (D))
-#define _DARKSYS_WRITE_5(SYSTEM, A, B, C, D, E) (_DARKSYS_WRITE_4(SYSTEM, A, B, C, D), (SYSTEM)->pool[((SYSTEM)->count - 1) * (SYSTEM)->params + 4] = (E))
+// ROW must be a darksys_data_t lvalue already pointing at the first field of that record (see
+// DARKSYS_ADD): each field is stored through (ROW)++, which compiles to (An)+ addressing. The
+// (count - 1) * params multiply is therefore done exactly once per add, in DARKSYS_ADD, with the
+// operands cast so GCC sees an unsigned 16x16 -> 32 product (mulu.w) instead of an int multiply
+// (__mulsi3 on a plain 68000). Do not fold the multiply back into the per-field stores.
+#define _DARKSYS_WRITE_1(ROW, A) (*(ROW)++ = (A))
+#define _DARKSYS_WRITE_2(ROW, A, B) (_DARKSYS_WRITE_1(ROW, A), *(ROW)++ = (B))
+#define _DARKSYS_WRITE_3(ROW, A, B, C) (_DARKSYS_WRITE_2(ROW, A, B), *(ROW)++ = (C))
+#define _DARKSYS_WRITE_4(ROW, A, B, C, D) (_DARKSYS_WRITE_3(ROW, A, B, C), *(ROW)++ = (D))
+#define _DARKSYS_WRITE_5(ROW, A, B, C, D, E) (_DARKSYS_WRITE_4(ROW, A, B, C, D), *(ROW)++ = (E))
 
 #define _DARKSYS_FOREACH_DISPATCH(N, SYSTEM, ...) _DARKSYS_FOREACH_DISPATCH_I(N, SYSTEM, __VA_ARGS__)
 #define _DARKSYS_FOREACH_DISPATCH_I(N, SYSTEM, ...) _DARKSYS_FOREACH_##N(SYSTEM, __VA_ARGS__)
@@ -186,7 +188,7 @@ typedef struct
 // Pointer to the first field of HANDLE's record. row[0..params-1] are the fields of that record,
 // in the order they were written. Does NOT check that HANDLE is valid -- call darksys_valid() first
 // if that isn't already known.
-#define DARKSYS_DATA(SYSTEM, HANDLE) ((darksys_data_t)((SYSTEM)->pool + (SYSTEM)->lookup[(HANDLE)] * (SYSTEM)->params))
+#define DARKSYS_DATA(SYSTEM, HANDLE) ((darksys_data_t)((SYSTEM)->pool + (uint32_t)(SYSTEM)->lookup[(HANDLE)] * (SYSTEM)->params))
 
 // Adds a record and writes its fields in one call:
 //     darksys_handle_t h = DARKSYS_ADD(&pool, x, y, sprite);
@@ -198,7 +200,10 @@ typedef struct
     darksys_handle_t _handle = DARKSYS_INVALID_HANDLE;                                                                \
                                                                                                                       \
     if (_DARKSYS_NARGS(__VA_ARGS__) == _system->params && (_handle = darksys_add(_system)) != DARKSYS_INVALID_HANDLE) \
-        _DARKSYS_WRITE_N(_DARKSYS_NARGS(__VA_ARGS__), _system, __VA_ARGS__);                                          \
+    {                                                                                                                 \
+        darksys_data_t _row = _system->pool + (uint32_t)(uint16_t)(_system->count - 1) * _system->params;             \
+        _DARKSYS_WRITE_N(_DARKSYS_NARGS(__VA_ARGS__), _row, __VA_ARGS__);                                             \
+    }                                                                                                                 \
                                                                                                                       \
     _handle;                                                                                                          \
 })
@@ -287,8 +292,8 @@ static inline void darksys_remove(darksys_t *s, darksys_handle_t handle)
         // down to 0: on m68k this compiles to DBRA, and the post-incremented pool pointers compile
         // to (An)+ addressing -- the cheapest way to walk memory on this CPU.
         uint16_t params = s->params;
-        darksys_data_t dst = s->pool + slot * params;
-        darksys_data_t src = s->pool + last * params;
+        darksys_data_t dst = s->pool + (uint32_t)slot * params;
+        darksys_data_t src = s->pool + (uint32_t)last * params;
 
         while (params--)
             *dst++ = *src++;
